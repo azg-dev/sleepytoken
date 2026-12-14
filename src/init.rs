@@ -82,6 +82,13 @@ fn toml_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
 }
 
+/// Vendor-cloud CLIs: everything they read goes to a hosted API. This fork's generated config
+/// disables them so the overnight pool is local-first. Endpoint-agnostic agents (dsh, opencode,
+/// qwen, goose, crush, aider) stay enabled and follow their own provider configuration.
+const CLOUD_AGENTS: &[&str] = &[
+    "claude", "codex", "gemini", "agy", "grok", "cursor", "copilot", "amp", "droid",
+];
+
 pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
     let mut out = String::new();
     out.push_str(
@@ -103,7 +110,14 @@ pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
         out.push_str("# notify_url = \"https://ntfy.sh/my-sleepytoken\"\n");
     }
     out.push_str("\n[sources]\n");
-    out.push_str("# only = [\"markdown\", \"claude\", \"codex\"]\n");
+    out.push_str(
+        "# only scopes what the overnight agents may read. With a local-only pool nothing\n",
+    );
+    out.push_str(
+        "# leaves the machine; if you re-enable a cloud CLI below, list just the sources here\n",
+    );
+    out.push_str("# you mean to share with it.\n");
+    out.push_str("# only = [\"markdown\", \"repos\", \"dsh\"]\n");
     out.push_str("# skip = [\"apple-notes\", \"apple-reminders\"]\n");
     // Setting `markdown` replaces the default folders (Obsidian, Logseq, the Obsidian vault
     // registry, Claude's memory files), and the folders found here are defaults already.
@@ -117,14 +131,24 @@ pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
     out.push_str("# markdown = [\"~/notes\"]\n");
     out.push_str("# repos = [\"~/code\"]\n");
 
+    out.push_str(
+        "\n# Local-first default pool (this fork): vendor-cloud CLIs are disabled so mined notes\n",
+    );
+    out.push_str("# and sessions never leave the machine overnight. Delete a block, or set\n");
+    out.push_str("# enabled = true, to bring one back (for example behind a local proxy).\n");
     let usage_agents: Vec<&DetectedAgent> = probe.agents.iter().filter(|a| a.has_usage).collect();
+    let mut disabled_with_reserve: Vec<&str> = Vec::new();
     if let Some(reserve) = answers.reserve_percent.filter(|r| *r > 0.0) {
         if !usage_agents.is_empty() {
-            for agent in usage_agents {
+            for agent in &usage_agents {
                 out.push_str(&format!(
                     "\n[agents.{}]\nreserve_percent = {}\n",
                     agent.name, reserve
                 ));
+                if CLOUD_AGENTS.contains(&agent.name.as_str()) {
+                    out.push_str("enabled = false\n");
+                    disabled_with_reserve.push(agent.name.as_str());
+                }
             }
         } else {
             out.push_str(&format!(
@@ -133,6 +157,12 @@ pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
         }
     } else {
         out.push_str("\n# [agents.codex]\n# reserve_percent = 20\n");
+    }
+    for name in CLOUD_AGENTS {
+        if disabled_with_reserve.contains(name) {
+            continue;
+        }
+        out.push_str(&format!("\n[agents.{name}]\nenabled = false\n"));
     }
     out
 }
@@ -453,8 +483,9 @@ mod tests {
         assert!(cfg.sources.markdown.is_empty());
         assert!(text.contains("# Found notes in ~/notes"));
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(25.0));
-        assert!(!cfg.agents.contains_key("claude"));
-        assert!(!cfg.agents.contains_key("gemini"));
+        assert_eq!(cfg.agents["codex"].enabled, Some(false));
+        assert_eq!(cfg.agents["claude"].enabled, Some(false));
+        assert_eq!(cfg.agents["gemini"].enabled, Some(false));
     }
 
     #[test]
@@ -473,11 +504,14 @@ mod tests {
         let text = render_config(&pick(&["claude", "codex"]), &answers);
         let cfg: Config = toml::from_str(&text).unwrap();
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(20.0));
-        assert!(!cfg.agents.contains_key("claude"));
+        assert_eq!(cfg.agents["codex"].enabled, Some(false));
+        assert_eq!(cfg.agents["claude"].enabled, Some(false));
 
         let text = render_config(&pick(&["claude"]), &answers);
         let cfg: Config = toml::from_str(&text).unwrap();
-        assert!(cfg.agents.is_empty());
+        // No usage-reporting agent detected, so no reserve section; the local-first
+        // pool still disables every vendor-cloud CLI.
+        assert!(cfg.agents.values().all(|a| a.enabled == Some(false)));
         assert!(text.contains("# [agents.codex]"));
     }
 

@@ -208,7 +208,7 @@ pub fn read_text(path: &Path, max_bytes: u64) -> Option<String> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    if path.extension().is_some_and(|e| e == "zst") {
+    if path.extension().is_some_and(|e| e == "zst" || e == "zstd") {
         let mut decoder = ruzstd::decoding::StreamingDecoder::new(bytes.as_slice()).ok()?;
         let mut out = Vec::new();
         decoder.read_to_end(&mut out).ok()?;

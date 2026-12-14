@@ -118,7 +118,7 @@ pub fn read_file(path: &Path) -> Option<Session> {
         let text = util::read_text(path, 30 * 1024 * 1024)?;
         let value: Value = serde_json::from_str(&text).ok()?;
         absorb(&value, &mut session, 0);
-    } else if ext == "zst" {
+    } else if ext == "zst" || ext == "zstd" {
         let text = util::read_text(path, 100 * 1024 * 1024)?;
         for line in text.lines() {
             absorb_line(line, &mut session);
@@ -142,6 +142,8 @@ fn absorb_line(line: &str, session: &mut Session) {
         || line.contains("\"model\"")
         || line.contains("\"USER_INPUT\"")
         || line.contains("\"PLANNER_RESPONSE\"")
+        || line.contains("\"user/message\"")
+        || line.contains("\"assistant/message\"")
         || (session.cwd.is_none() && line.contains("\"cwd\""));
     if !interesting || line.contains("\"isSidechain\":true") {
         return;
@@ -173,6 +175,64 @@ fn find_str<'a>(value: &'a Value, key: &str, depth: usize) -> Option<&'a str> {
     }
 }
 
+/// DeepSeek Harness session events are namespaced (`user/message`, `assistant/message`), so the
+/// generic role matcher never sees them. Only `source.kind == "user"` messages count as ideas:
+/// goals, skills, subagent reports and other synthetic sources are not the user's own words.
+fn absorb_dsh(map: &serde_json::Map<String, Value>, session: &mut Session) -> bool {
+    let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
+    if kind != "user/message" && kind != "assistant/message" {
+        return false;
+    }
+    let Some(data) = map.get("data") else {
+        return true;
+    };
+    if kind == "user/message" {
+        let human = data
+            .get("source")
+            .and_then(|s| s.get("kind"))
+            .and_then(Value::as_str)
+            == Some("user");
+        if !human {
+            return true;
+        }
+        let text = dsh_blocks_text(data.get("content"));
+        if marks_scripted(&text) {
+            session.scripted = true;
+        }
+        let clean = clean_text(&text);
+        if !clean.is_empty() && session.users.len() < 200 && session.users.last() != Some(&clean) {
+            session.users.push(clean);
+        }
+    } else {
+        let text = dsh_blocks_text(data.get("message").and_then(|m| m.get("content")));
+        let clean = clean_text(&text);
+        if !clean.is_empty() {
+            session.last_assistant = Some(clean);
+        }
+    }
+    true
+}
+
+/// Text blocks of a dsh message content array, joined like the generic parts reader joins them.
+fn dsh_blocks_text(content: Option<&Value>) -> String {
+    let Some(Value::Array(blocks)) = content else {
+        return String::new();
+    };
+    blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Prompts sleepytoken itself injected into an unattended run, in any agent's dialect.
+fn marks_scripted(text: &str) -> bool {
+    text.contains("[SCHEDULED TASK")
+        || text.contains("Rules for this unattended run (the user is asleep")
+        || text.contains("You are choosing work for an unattended overnight run of coding agents.")
+}
+
 fn role_of(map: &serde_json::Map<String, Value>) -> Option<Role> {
     for key in ["role", "type", "author", "speaker"] {
         if let Some(r) = map.get(key).and_then(Value::as_str) {
@@ -194,6 +254,9 @@ fn absorb(value: &Value, session: &mut Session, depth: usize) {
     }
     match value {
         Value::Object(map) => {
+            if absorb_dsh(map, session) {
+                return;
+            }
             if let Some(role) = role_of(map) {
                 if let Some(Value::Object(inner)) = map.get("message")
                     && role_of(inner).is_some()
@@ -208,13 +271,7 @@ fn absorb(value: &Value, session: &mut Session, depth: usize) {
                 } else {
                     raw_text.as_str()
                 };
-                if role == Role::User
-                    && (text.contains("[SCHEDULED TASK")
-                        || text.contains("Rules for this unattended run (the user is asleep")
-                        || text.contains(
-                            "You are choosing work for an unattended overnight run of coding agents.",
-                        ))
-                {
+                if role == Role::User && marks_scripted(text) {
                     session.scripted = true;
                 }
                 let clean = clean_text(text);
@@ -397,6 +454,36 @@ mod tests {
         let tagged = r#"{"type":"user","message":{"role":"user","content":"Fix handling of <USER_REQUEST>test</USER_REQUEST> in the XML parser."}}"#;
         let s = read_file(&write(dir.path(), "tagged.jsonl", tagged)).unwrap();
         assert_eq!(s.users, ["Fix handling of  in the XML parser."]);
+    }
+
+    #[test]
+    fn reads_dsh_session_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"format":4,"session":"session-abc"}"#,
+            r#"{"type":"workspace-root/change","seq":1,"time":1,"data":{"cwd":"/tmp/z"}}"#,
+            r#"{"type":"user/message","seq":2,"time":2,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"I keep meaning to try NVFP4 conversion for the Qwen fine-tune"}]}}"#,
+            r#"{"type":"user/message","seq":3,"time":3,"data":{"source":{"kind":"plugin"},"content":[{"type":"text","text":"synthetic plugin text that must never be mined as an idea"}]}}"#,
+            r#"{"type":"assistant/message","seq":4,"time":4,"data":{"message":{"content":[{"type":"text","text":"Converted the draft, benchmark pending."}]}}}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "d.jsonl", &body)).unwrap();
+        assert_eq!(
+            s.users,
+            ["I keep meaning to try NVFP4 conversion for the Qwen fine-tune"]
+        );
+        assert_eq!(
+            s.last_assistant.as_deref(),
+            Some("Converted the draft, benchmark pending.")
+        );
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/z")));
+    }
+
+    #[test]
+    fn dsh_scripted_run_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"{"type":"user/message","seq":1,"time":1,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"[SCHEDULED TASK 1/3] Read TASK.md and SPEC.md. Build what SPEC.md describes."}]}}"#;
+        assert!(read_file(&write(dir.path(), "s.jsonl", body)).is_none());
     }
 
     #[test]

@@ -220,6 +220,27 @@ const BUILTINS: &[Builtin] = &[
         sessions: &[],
         usage: UsageKind::None,
     },
+    // DeepSeek Harness, one-shot headless profile. The shipped headless profile reads API keys
+    // from the environment or .env files, so it works against local OpenAI-compatible endpoints
+    // (vLLM, Basalt and friends) with no cloud sign-in. workspace-write sandboxes file writes to
+    // the task's worktree; --approval-policy never rejects any call that would pause for a human,
+    // so an unattended run can never escalate past the sandbox. This is not a yolo mode.
+    Builtin {
+        name: "dsh",
+        command: &[
+            "dsh",
+            "--profile",
+            "headless",
+            "--permission-mode",
+            "workspace-write",
+            "--approval-policy",
+            "never",
+            "{prompt}",
+        ],
+        limits: &[r"(?i)insufficient balance"],
+        sessions: &[("~/.dsh/sessions", &["jsonl", "zstd"], None)],
+        usage: UsageKind::None,
+    },
 ];
 
 pub fn all(cfg: &Config) -> Vec<Agent> {
@@ -284,7 +305,7 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
             .iter()
             .map(|d| SessionDir {
                 dir: d.clone(),
-                exts: vec!["jsonl".into(), "json".into(), "zst".into()],
+                exts: vec!["jsonl".into(), "json".into(), "zst".into(), "zstd".into()],
                 contains: None,
             })
             .collect();
@@ -351,6 +372,34 @@ command = ["/bin/echo"]
         assert!(argv.contains(&"--sandbox".to_string()));
         assert!(!argv.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(agents.iter().any(|a| a.name == "grok"));
+        let dsh = agents.iter().find(|a| a.name == "dsh").unwrap();
+        let dsh_argv = dsh.argv("hi");
+        assert!(dsh_argv.contains(&"--profile".to_string()));
+        assert!(dsh_argv.contains(&"headless".to_string()));
+        assert!(dsh_argv.contains(&"workspace-write".to_string()));
+        assert!(dsh_argv.contains(&"never".to_string()));
+        assert!(
+            !dsh_argv
+                .iter()
+                .any(|a| a.contains("yolo") || a.contains("danger"))
+        );
+    }
+
+    #[test]
+    fn dsh_limit_pattern_matches_provider_balance_errors_only() {
+        let agents = all(&Config::default());
+        let dsh = agents.iter().find(|a| a.name == "dsh").unwrap();
+        let matcher = crate::limits::Matcher::new(&dsh.limit_patterns);
+        assert!(matcher.hit(
+            "dsh: PROVIDER_ERROR: Insufficient Balance",
+            crate::limits::ExitStatus::Failed,
+            40,
+        ));
+        assert!(!matcher.hit(
+            "Checked the account balance logic; all tests pass.",
+            crate::limits::ExitStatus::Ok,
+            60,
+        ));
     }
 
     #[test]

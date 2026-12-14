@@ -4,6 +4,8 @@
 
 <h1 align="center">sleepytoken</h1>
 
+> **Fork: deepseek-harness edition.** Forked from [erkamyaman/sleepytoken](https://github.com/erkamyaman/sleepytoken), pinned at upstream commit [`0693888`](https://github.com/erkamyaman/sleepytoken/commit/069388870cdc2872d92fd074b396fa1f3529e5a7) (2026-12-12). This fork adds first-class [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) support: a `dsh` overnight builder that runs `dsh --profile headless` sandboxed against local OpenAI-compatible endpoints (vLLM and friends), and mining of dsh session logs (`~/.dsh/sessions`) as an idea source. The generated config is local-first: vendor-cloud CLIs ship disabled so your notes never leave the machine overnight. See [FORK.md](FORK.md) for exactly what changed and how to point dsh at a local endpoint.
+
 <p align="center"><b>You sleep. Your agents don't.</b><br>
 Your AI usage resets at 3am with 40% still unused. sleepytoken spends it. It reads your notes and agent sessions, picks the ideas you never got to, and your coding agents build them overnight. No questions asked.</p>
 
@@ -129,6 +131,7 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 | Grok CLI | `grok --prompt` | its limit message |
 | Cursor | `cursor-agent -p --force` | its limit message |
 | Copilot CLI | `copilot -p --allow-all-tools`, `git push` denied | its limit message |
+| DeepSeek Harness (`dsh`) | `dsh --profile headless --permission-mode workspace-write --approval-policy never`, file writes sandboxed to the task's worktree, anything needing a human rejected | its limit messages |
 | OpenCode, Qwen Code, Droid, Amp, Goose, Crush, Aider | their headless modes | their limit messages |
 | Anything else | your command in the config | the patterns you give it |
 
@@ -141,7 +144,7 @@ its notes, and the agent comes back when its window resets, if that is before yo
 
 | Source | What it reads |
 | --- | --- |
-| Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen and Goose in the last 21 days, and how each session ended |
+| Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen, Goose and DeepSeek Harness in the last 21 days, and how each session ended |
 | Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps*, in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` / `BACKLOG.md` / `NOTES.md` / `PLAN.md` in your repositories |
 | Org notes | every `.org` file in your org folders (up to 8 levels deep, files up to 4 MiB): open entries using each file's own `#+TODO:` keywords (so custom states like NEXT, WAIT or SOMEDAY work as is), open checkboxes and `Idea:` lines, and plain headings edited recently, as note snippets. REF, REFERENCE, NOTE and NOTES entries count as notes, not tasks. Skipped: done entries and their children, `COMMENT` and `:ARCHIVE:` subtrees, files tagged `#+FILETAGS: :ARCHIVE:`, `archive.org` and `*_archive.org` files and `archive/` folders found in org folders (a file you list by name in `sources.org` is always read) |
 | Bear and Apple Notes | the same lines, from notes changed in the last four months |
